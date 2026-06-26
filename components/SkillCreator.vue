@@ -26,6 +26,16 @@ const isTooVague = (val) => {
   return vague.some((w) => val?.toLowerCase().includes(w));
 };
 
+// Output is "too simple" if it has content but lacks real markdown structure or is under 100 chars
+const isTooSimple = (val) => {
+  if (!val || val.trim().length === 0) return false; // blank is handled by isEmpty
+  const trimmed = val.trim();
+  if (trimmed.length < 100) return true;
+  // Check if it has any real markdown structure (headers, bullets, code blocks)
+  const hasMarkdown = /^#{1,6}\s|^-\s|^\d+\.\s|```|\*\*/m.test(trimmed);
+  return !hasMarkdown;
+};
+
 function validateFields() {
   const errors = {};
   if (isEmpty(skill.value.name)) errors.name = 'Skill name is required.';
@@ -43,7 +53,7 @@ function validateFields() {
 }
 
 // ─── AI Auto-Fix ───────────────────────────────────────────────────────────────
-async function aiFixFields() {
+async function aiFixFields({ elaborateOutput = false } = {}) {
   isFixing.value = true;
   try {
     const result = await $fetch('/api/fix-skill', {
@@ -55,17 +65,19 @@ async function aiFixFields() {
         input: skill.value.input,
         output: skill.value.output,
         never: skill.value.never,
+        elaborateOutput, // tell the AI to always expand Output Format
       },
     });
 
     if (result.success && result.fixed) {
-      // Merge AI fixes — only overwrite weak/empty fields
       const f = result.fixed;
+      // Always overwrite weak/empty fields
       if (isEmpty(skill.value.name) || isTooShort(skill.value.name, 3)) skill.value.name = f.name;
       if (isEmpty(skill.value.description) || isTooShort(skill.value.description)) skill.value.description = f.description;
       if (isEmpty(skill.value.task) || isTooVague(skill.value.task)) skill.value.task = f.task;
       if (isEmpty(skill.value.input)) skill.value.input = f.input;
-      if (isEmpty(skill.value.output) || isTooShort(skill.value.output)) skill.value.output = f.output;
+      // Always apply AI's Output Format — even when already filled, AI elaborates it
+      skill.value.output = f.output;
       if (isEmpty(skill.value.never)) skill.value.never = f.never;
 
       fieldErrors.value = {};
@@ -92,17 +104,29 @@ const skillPreview = computed(() => {
 async function generateSkill() {
   const errors = validateFields();
   const hasErrors = Object.keys(errors).length > 0;
+  const outputNeedsElaboration = isTooSimple(skill.value.output);
 
   if (hasErrors) {
+    // Fields are blank or invalid — fix everything
     fieldErrors.value = errors;
     toast.add({
       title: '⚠️ Incomplete fields detected',
       description: 'AI is auto-fixing your skill now...',
       color: 'warning',
     });
-
-    const fixed = await aiFixFields();
+    const fixed = await aiFixFields({ elaborateOutput: true });
     if (!fixed) return;
+  } else if (outputNeedsElaboration) {
+    // All fields filled but Output Format is too simple — elaborate it
+    fieldErrors.value = { output: 'Output format looks too simple. AI will elaborate it for you.' };
+    toast.add({
+      title: '✨ Output Format needs more detail',
+      description: 'AI is elaborating your Output Format now...',
+      color: 'info',
+    });
+    const fixed = await aiFixFields({ elaborateOutput: true });
+    if (!fixed) return;
+    fieldErrors.value = {};
   } else {
     fieldErrors.value = {};
   }
